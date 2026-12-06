@@ -18,7 +18,8 @@ export default function QuizPage() {
   const [answers, setAnswers] = useState<UserAnswer[]>([]);
   const [timeLeft, setTimeLeft] = useState(QUIZ_CONFIG.timePerQuestion);
   const [quizStartTime, setQuizStartTime] = useState(0);
-  const [questionStartTime, setQuestionStartTime] = useState(0);
+  const questionStartTime = useRef(0);
+  const committedQuestion = useRef<UserAnswer["questionId"] | null>(null);
 
   // Pending answer buffer — filled by QuestionCard before user clicks Next
   const pendingAnswer = useRef<Omit<UserAnswer, "timeTaken" | "pointsEarned"> | null>(null);
@@ -26,35 +27,15 @@ export default function QuizPage() {
   const currentQuestion = QUIZ_QUESTIONS[currentIndex];
   const isLastQuestion = currentIndex === QUIZ_QUESTIONS.length - 1;
 
-  /* ─── Timer tick ─────────────────────────────────────────────────────── */
-  useEffect(() => {
-    if (phase !== "quiz") return;
-
-    setTimeLeft(QUIZ_CONFIG.timePerQuestion);
-    setQuestionStartTime(Date.now());
-
-    const interval = setInterval(() => {
-      setTimeLeft((t) => {
-        if (t <= 1) {
-          clearInterval(interval);
-          // Auto-skip: record as incorrect if no pending answer
-          handleAutoSkip();
-          return 0;
-        }
-        return t - 1;
-      });
-    }, 1000);
-
-    return () => clearInterval(interval);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [phase, currentIndex]);
-
   /* ─── Handlers ───────────────────────────────────────────────────────── */
   const handleStart = () => {
     setCurrentIndex(0);
     setAnswers([]);
     pendingAnswer.current = null;
-    setQuizStartTime(Date.now());
+    committedQuestion.current = null;
+    questionStartTime.current = Date.now();
+    setTimeLeft(QUIZ_CONFIG.timePerQuestion);
+    setQuizStartTime(questionStartTime.current);
     setPhase("quiz");
   };
 
@@ -66,8 +47,10 @@ export default function QuizPage() {
   );
 
   const commitAnswer = useCallback(
-    (auto = false) => {
-      const timeTaken = Math.round((Date.now() - questionStartTime) / 1000);
+    () => {
+      if (committedQuestion.current === currentQuestion.id) return false;
+      committedQuestion.current = currentQuestion.id;
+      const timeTaken = Math.min(QUIZ_CONFIG.timePerQuestion, Math.round((Date.now() - questionStartTime.current) / 1000));
 
       const raw = pendingAnswer.current ?? {
         questionId: currentQuestion.id,
@@ -84,37 +67,35 @@ export default function QuizPage() {
 
       setAnswers((prev) => [...prev, fullAnswer]);
       pendingAnswer.current = null;
-      return fullAnswer;
+      return true;
     },
-    [currentQuestion, questionStartTime]
+    [currentQuestion]
   );
 
   const handleNext = useCallback(() => {
-    commitAnswer();
-
+    if (!commitAnswer()) return;
     if (isLastQuestion) {
       setPhase("results");
     } else {
+      questionStartTime.current = Date.now();
+      setTimeLeft(QUIZ_CONFIG.timePerQuestion);
       setCurrentIndex((i) => i + 1);
     }
   }, [commitAnswer, isLastQuestion]);
 
-  const handleAutoSkip = useCallback(() => {
-    // Only auto-skip if no answer was committed yet for this question
-    if (pendingAnswer.current === null) {
-      pendingAnswer.current = {
-        questionId: currentQuestion.id,
-        isCorrect: false,
-      };
-    }
-    commitAnswer(true);
-
-    if (isLastQuestion) {
-      setPhase("results");
-    } else {
-      setCurrentIndex((i) => i + 1);
-    }
-  }, [commitAnswer, currentQuestion, isLastQuestion]);
+  useEffect(() => {
+    if (phase !== "quiz") return;
+    const deadline = questionStartTime.current + QUIZ_CONFIG.timePerQuestion * 1000;
+    const timer = setInterval(() => {
+      const remaining = Math.max(0, Math.ceil((deadline - Date.now()) / 1000));
+      setTimeLeft(remaining);
+      if (remaining === 0) {
+        clearInterval(timer);
+        handleNext();
+      }
+    }, 200);
+    return () => clearInterval(timer);
+  }, [phase, currentIndex, handleNext]);
 
   /* ─── Build Result ───────────────────────────────────────────────────── */
   const buildResult = (): QuizResult => {
